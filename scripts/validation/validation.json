@@ -275,6 +275,7 @@
       "paths": [
         ".github/workflows/release.yml",
         ".github/workflows/release-maintenance.yml",
+        ".github/workflows/embedded-windows-install.yml",
         ".github/workflows/prepare-stable.yml",
         ".github/hotfix.json",
         "release-please-config.json",

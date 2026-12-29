@@ -1,0 +1,85 @@
+name: Embedded Tailscale Windows installer check
+
+on:
+  push:
+    branches: [verify/embedded-tailscale-windows-7c83d64c]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: windows-install-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  install:
+    name: Windows x64 MSI and NSIS
+    if: github.repository == 'MiAo2048/mesh-talk'
+    runs-on: windows-latest
+    timeout-minutes: 150
+    env:
+      TARGET: x86_64-pc-windows-msvc
+      CARGO_BUILD_JOBS: "2"
+      CARGO_PROFILE_RELEASE_OPT_LEVEL: "3"
+      GOTOOLCHAIN: local
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 10
+          persist-credentials: false
+      - name: Isolate the installer test and select the signed source
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          "TEMP=$env:RUNNER_TEMP" >> $env:GITHUB_ENV
+          "TMP=$env:RUNNER_TEMP" >> $env:GITHUB_ENV
+          Copy-Item scripts/release/windows-install-check.mjs $env:RUNNER_TEMP
+          git checkout --detach 5a87b2a60afdceea939bea980991cf27d48b6ba4
+          if ($LASTEXITCODE -ne 0) { throw 'Candidate checkout failed' }
+          $tree = git rev-parse 'HEAD^{tree}'
+          if ($tree -ne '7c83d64cd31ed7f1ea763385b9b234af79b78d26') { throw 'Unexpected source tree' }
+          if (git status --porcelain) { throw 'Dirty candidate checkout' }
+          Write-Host "Source tree $tree"
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
+        with:
+          node-version: 22
+          package-manager-cache: false
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-pc-windows-msvc
+      - name: Install release prerequisites
+        run: choco install protoc zstandard -y --no-progress
+      - uses: actions/setup-go@v6
+        with:
+          go-version: "1.27.5"
+          cache: false
+      - name: Build desktop frontend
+        shell: bash
+        working-directory: frontend
+        run: |
+          set -euo pipefail
+          npm ci --no-audit --no-fund --prefer-offline
+          npm run build
+          npm run check:build-syntax
+      - name: Stage the native helper and notices
+        id: tsnet
+        run: node tools/mesh-talk-net-tailscale/desktop.mjs stage --target $env:TARGET
+      - name: Prepare desktop resources
+        run: node scripts/release/updater.mjs prepare $env:TARGET
+      - name: Build release installers
+        timeout-minutes: 115
+        working-directory: src-tauri
+        env:
+          MESH_TALK_TSNET_SHA256: ${{ steps.tsnet.outputs.sha256 }}
+        run: node ../frontend/node_modules/@tauri-apps/cli/tauri.js build --target $env:TARGET --config ../tmp/updater-build.json -- --locked --config profile.release.package.mesh-talk.codegen-units=1
+      - name: Check the staged desktop application
+        env:
+          MESH_TALK_TSNET_SHA256: ${{ steps.tsnet.outputs.sha256 }}
+        run: node tools/mesh-talk-net-tailscale/desktop.mjs verify --target $env:TARGET
+      - name: Verify variant assets
+        run: node scripts/release/check-variant-assets.mjs
+      - name: Install, probe, remove and reinstall both formats
+        timeout-minutes: 20
+        env:
+          MESH_TALK_TSNET_SHA256: ${{ steps.tsnet.outputs.sha256 }}
+        run: node "$env:RUNNER_TEMP/windows-install-check.mjs"

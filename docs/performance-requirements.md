@@ -1260,6 +1260,13 @@ separately on a populated profile.
 
 ## Design and review rules
 
+For a persistent helper, use exit notifications or closure of its existing
+channel while idle. Bound failed launches independently of pending login
+checks. A short-lived successful launch must not renew the failure budget.
+[Desktop recovery](../tools/mesh-talk-net-tailscale/README.md#desktop-enrollment-and-recovery)
+uses one owner and one retry deadline. Test backoff exhaustion, recovery
+after sustained service and return to zero retries after disconnect.
+
 Keep recording time independent of optional visualization. During a visible
 recording allow at most one waveform sampler at 80 ms intervals. Release the
 sampler and its AudioContext when hidden, when reduced motion is requested or

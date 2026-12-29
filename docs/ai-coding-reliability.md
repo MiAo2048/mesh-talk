@@ -555,6 +555,13 @@ replacement can proceed while the batch is held and can fence its result.
 
 ## R03: Actual work owns its lifetime
 
+For a recoverable child process, observe exit while idle as well as during
+requests. Keep stop, retry and grant replacement under one owner. Drop stale
+grants before reopening a profile and recheck current authority and saved
+intent at restart. Kill each side separately in tests. Verify recovery
+without a UI refresh, lock release on host loss and no respawn on deliberate
+disconnect. See [desktop recovery](../tools/mesh-talk-net-tailscale/README.md#desktop-recovery-and-coexistence-check).
+
 A pooled connection can outlive its last page. Keep the selection pinned
 while a cursor still needs it. After the final reply, test that a second
 consumer can check out the same qualified work before disconnect, as in
@@ -4015,6 +4022,11 @@ instead of reimplementing a `debug/deps` assumption. The
 qualifies Cargo v2 metadata, signed Mach-O execution and genuine counters from the
 relocated binary, with malformed and escaping paths rejected. Local execution
 does not replace actual Windows qualification.
+
+When packaging builds a matching native plug-in, compile its fixture host for
+the supported deployment architectures. System utilities can include private
+CPU subtypes that the build SDK cannot target. The [real DMG regression](../scripts/diagnostics/release-assets.test.mjs)
+checks both desktop architectures, nested signing and mounted contents.
 
 Read transient browser state with one nonwaiting DOM snapshot when an outer
 assertion already owns readiness. Attachment waits nested inside that assertion

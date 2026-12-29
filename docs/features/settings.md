@@ -512,6 +512,12 @@ offices retains send/receive, discovery and preferred-relay choices. Dependent
 controls are disabled with the reason shown; re-enabling the parent restores the
 saved choices rather than resetting them.
 
+- **Built-in Tailscale** manages a separate account-backed node in
+  [desktop releases](../../tools/mesh-talk-net-tailscale/README.md#desktop-enrollment-and-recovery).
+  It stays off until enabled and requires macOS 13 or newer on Mac.
+  Sign in through the browser and bind each verified Mesh Talk device to
+  its selected node on both machines. Disconnect preserves those bindings.
+  Sign out clears them locally. This setting is independent of routed discovery.
 - **Device discovery scope** offers **Local network only** and **Local and routed
   networks**. Local-only discovery uses recognized physical Ethernet/Wi-Fi
   interfaces and suppresses routed public discovery and post-office directories.

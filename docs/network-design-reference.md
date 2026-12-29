@@ -4202,6 +4202,21 @@ normal resource acceptance keeps the observer disabled.
 
 ### Session reuse contract
 
+The experimental [embedded Tailscale adapter](../tools/mesh-talk-net-tailscale/README.md#mesh-talk-core)
+owns its own address space. An explicit stream requires both the selected
+overlay peer and an independently pinned Mesh Talk public identity. Its
+Noise exchange may update verified account proofs. It cannot add a host
+route, change public roster presence or enter the host TCP session pool.
+Each operation consumes a fresh stream and retains the ordinary socket
+permits and privacy generation guard until the channel closes.
+[Managed node bindings](../tools/mesh-talk-net-tailscale/README.md#managed-nodes-and-route-selection)
+add a per-device generation to the delivery retry input. A fresh binding
+can wake pending work without publishing a synthetic address or refreshing
+unrelated peers. Never recycle an embedded stream or attribute its timing
+to a direct endpoint. Only an [opt-in desktop build](../tools/mesh-talk-net-tailscale/README.md#desktop-enrollment-and-recovery)
+can restore bindings. Revalidate both enrollment and signed identity on each
+restore. Neither the directory nor a saved reference grants access alone.
+
 A fresh node dial, including Control-priority account synchronization, has one
 twenty-second deadline across privacy admission, authentication admission, TCP
 capacity, and every candidate route. Per-route adaptive deadlines cannot extend

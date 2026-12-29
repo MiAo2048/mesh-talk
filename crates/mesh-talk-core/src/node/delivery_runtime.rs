@@ -2203,7 +2203,7 @@ impl Node {
         conversation: ConversationId,
     ) -> bool {
         self.transfer_delivery_destination_with_admission(
-            peer,
+            Some(peer),
             destination,
             conversation,
             super::session_pool::AuthenticationAdmission::RecipientDelivery,
@@ -2215,22 +2215,25 @@ impl Node {
 
     async fn transfer_delivery_destination_with_admission(
         self: &Arc<Self>,
-        peer: &crate::discovery::PeerRecord,
+        peer: Option<&crate::discovery::PeerRecord>,
         destination: &DeliveryDestination,
         conversation: ConversationId,
         admission: super::session_pool::AuthenticationAdmission,
         follow_receipts: bool,
     ) -> (TransferOutcome, bool) {
+        let route = self.privacy.overlay.lease(&destination.device);
+        let address = peer.map(|p| p.addr);
         for fresh in [false, true] {
             let started = std::time::Instant::now();
-            let mut dial = if fresh {
-                self.privacy_dial_with_admission(peer.addr, &destination.device, admission)
-                    .await
-                    .map(|channel| (channel, false))
-            } else {
-                self.privacy_sync_dial_with_admission(peer.addr, &destination.device, admission)
-                    .await
-            };
+            let mut dial = self
+                .message_dial(
+                    address,
+                    &destination.device,
+                    admission,
+                    fresh,
+                    route.as_ref(),
+                )
+                .await;
             // The first live payload can race recovery on all four peer sockets.
             // No bytes have been sent. Wait once without occupying TCP capacity,
             // then recheck authority and current routes under the original deadline.
@@ -2253,14 +2256,20 @@ impl Node {
                     .contains_work_event(destination.event.id)
             {
                 dial = self
-                    .privacy_sync_dial_with_admission(peer.addr, &destination.device, admission)
+                    .message_dial(
+                        address,
+                        &destination.device,
+                        admission,
+                        false,
+                        route.as_ref(),
+                    )
                     .await;
             }
-            let (mut channel, reused) = match dial {
+            let (mut channel, reused, path) = match dial {
                 Ok(channel) => channel,
                 Err(error) => {
                     #[cfg(test)]
-                    self.trace_account_client(&peer.public, || {
+                    self.trace_account_client(&destination.device, || {
                         format!("delivery_range_failed stage=dial error={error}")
                     });
                     let outcome = if super::session_pool::remote_dial_timed_out(&error) {
@@ -2300,7 +2309,7 @@ impl Node {
                             .await;
                     self.dispatch_received_sync_work(&store);
                     #[cfg(test)]
-                    self.trace_account_client(&peer.public, || match &result {
+                    self.trace_account_client(&destination.device, || match &result {
                         Ok(outcome) => format!(
                             "delivery_range_done message={} complete={} limited={} applied={}",
                             conversation == destination.event.conversation_id,
@@ -2314,7 +2323,9 @@ impl Node {
                     // This framed range turn has actually completed. Publish its
                     // measured cost before the separate Have RPC, so the existing
                     // adaptive owner can use its existing deadline ceiling in time.
-                    self.observe_control_exchange(&channel, started);
+                    if path == MessageRoute::Direct {
+                        self.observe_control_exchange(&channel, started);
+                    }
                     let (complete, limited) = (outcome.complete, outcome.limited);
                     if conversation != destination.event.conversation_id {
                         return Ok((false, complete, limited));
@@ -2348,13 +2359,15 @@ impl Node {
             match exchange {
                 Ok((held, complete, limited)) => {
                     #[cfg(test)]
-                    self.trace_account_client(&peer.public, || {
+                    self.trace_account_client(&destination.device, || {
                         format!(
                             "delivery_range_have message={} held={held} complete={complete} limited={limited}",
                             conversation == destination.event.conversation_id
                         )
                     });
-                    self.observe_control_exchange(&channel, started);
+                    if path == MessageRoute::Direct {
+                        self.observe_control_exchange(&channel, started);
+                    }
                     let held = held && self.delivery_destination_allowed(destination);
                     if held && follow_receipts {
                         self.emit_new_messages(conversation);
@@ -2390,7 +2403,7 @@ impl Node {
                             )
                             .await;
                             #[cfg(test)]
-                            self.trace_account_client(&peer.public, || match &result {
+                            self.trace_account_client(&destination.device, || match &result {
                                 Ok(outcome) => format!(
                                     "delivery_receipt_followup complete={} limited={} applied={}",
                                     outcome.complete, outcome.limited, outcome.applied
@@ -2416,7 +2429,9 @@ impl Node {
                             }
                         }
                     }
-                    if held || !complete || conversation != destination.event.conversation_id {
+                    if path == MessageRoute::Direct
+                        && (held || !complete || conversation != destination.event.conversation_id)
+                    {
                         self.recycle_sync_channel(channel);
                     }
                     let outcome = if !self.delivery_destination_allowed(destination) {
@@ -2691,6 +2706,7 @@ impl Node {
             }
         }
         ControlRoutes {
+            overlay: self.privacy.overlay.revision(peer),
             peer: peer.clone(),
             endpoints,
             relays,
@@ -3290,7 +3306,8 @@ impl Node {
                         let node = self.clone();
                         let owner = key.clone();
                         let task = controls.spawn(work.track(async move {
-                            let progress = node.collect_destination_receipt(id, &destination).await;
+                            let progress =
+                                Box::pin(node.collect_destination_receipt(id, &destination)).await;
                             ControlCompletion::exchange(key, progress)
                         }));
                         control_owners.insert(owner, routes, task).trigger =
@@ -3847,32 +3864,29 @@ impl Node {
         if !current() {
             return Reconciliation::Deferred;
         }
-        let Some(peer) = self
+        let peer = self
             .routing_peer(&destination.device.user_id())
             .filter(|peer| {
                 peer.public == destination.device
                     && (destination.account.is_none() || peer.account_id == destination.account)
-            })
-        else {
+            });
+        let route = self.privacy.overlay.lease(&destination.device);
+        if peer.is_none() && route.is_none() {
             return Reconciliation::Deferred;
-        };
+        }
         let control = super::delivery_receipt::delivery_conversation_id(
             &self.identity.public(),
             &destination.device,
         );
-        let exchange = self.adaptive_control_timeout(&peer.public, async {
+        let exchange = self.adaptive_control_timeout(&destination.device, async {
             for fresh in [false, true] {
                 let started = std::time::Instant::now();
                 let admission = super::session_pool::AuthenticationAdmission::RecipientDelivery;
-                let dial = if fresh {
-                    self.privacy_dial_with_admission(peer.addr, &peer.public, admission)
-                        .await
-                        .map(|channel| (channel, false))
-                } else {
-                    self.privacy_sync_dial_with_admission(peer.addr, &peer.public, admission)
-                        .await
-                };
-                let (mut channel, reused) = dial.map_err(SessionError::from)?;
+                let address = peer.as_ref().map(|p| p.addr);
+                let (mut channel, reused, path) = self
+                    .message_dial(address, &destination.device, admission, fresh, route.as_ref())
+                    .await
+                    .map_err(SessionError::from)?;
                 if !current()
                     || channel.peer_announcement().is_some_and(|proof| {
                         destination.account.is_some() && proof.account_id() != destination.account
@@ -3902,7 +3916,7 @@ impl Node {
                 self.dispatch_received_sync_work(&store);
                 match result {
                     Ok(outcome) => {
-                        self.observe_control_exchange(&channel, started);
+                        if path == MessageRoute::Direct { self.observe_control_exchange(&channel, started); }
                         if current() && !outcome.complete && !outcome.limited && tick + 1 < 4 {
                             // This clean four-turn receipt exchange still has bounded
                             // work. Retry pacing belongs to the scheduling boundary,
@@ -3910,7 +3924,7 @@ impl Node {
                             tokio::task::yield_now().await;
                             continue;
                         }
-                        self.recycle_sync_channel(channel);
+                        if path == MessageRoute::Direct { self.recycle_sync_channel(channel); }
                         return Ok(if !current() {
                             Reconciliation::Advanced
                         } else if outcome.limited {
@@ -3924,7 +3938,7 @@ impl Node {
                     Err(error) if reused && super::session_pool::retryable_sync_error(&error) => break,
                     Err(error) => {
                         #[cfg(test)]
-                        self.trace_account_client(&peer.public, || {
+                        self.trace_account_client(&destination.device, || {
                             format!("receipt_collect_failed error={error}")
                         });
                         return Err(error);
@@ -3971,7 +3985,10 @@ impl Node {
             });
         // Snapshot only locally known and permitted alternatives. No remote
         // presence conclusion follows from an empty eligible route set.
-        let reason = if direct_peer.is_none() {
+        let has_direct = direct_peer.is_some()
+            || (self.known_account_allowed(&destination.device)
+                && self.privacy.overlay.lease(&destination.device).is_some());
+        let reason = if !has_direct {
             if !self
                 .post_office_enabled
                 .load(std::sync::atomic::Ordering::Acquire)
@@ -4002,24 +4019,23 @@ impl Node {
         let budget = super::route_timing::MAX_CONTROL_DEADLINE;
         let direct_more = std::sync::atomic::AtomicBool::new(false);
         let direct_limited = std::sync::atomic::AtomicBool::new(false);
-        let has_direct = direct_peer.is_some();
         let direct = async {
             let mut held = false;
             let mut timed_out = false;
             let mut peer_busy = false;
-            if let Some(peer) = direct_peer {
+            if has_direct {
                 let control = super::delivery_receipt::delivery_conversation_id(
                     &self.identity.public(),
-                    &peer.public,
+                    &destination.device,
                 );
                 // A signed receipt already travels in this control conversation.
                 // Its exact durable Have covers this publication in one exchange.
                 let distinct_control = destination.event.conversation_id != control;
-                let outcome = Box::pin(self.adaptive_control_timeout(&peer.public, async {
+                let outcome = Box::pin(self.adaptive_control_timeout(&destination.device, async {
                     let messages = async {
                         let held = self
                             .transfer_delivery_destination_with_admission(
-                                &peer,
+                                direct_peer.as_ref(),
                                 destination,
                                 destination.event.conversation_id,
                                 super::session_pool::AuthenticationAdmission::RecipientDelivery,
@@ -4042,7 +4058,7 @@ impl Node {
                     let receipts = || async {
                         let control_outcome =
                             Box::pin(self.transfer_delivery_destination_with_admission(
-                                &peer,
+                                direct_peer.as_ref(),
                                 destination,
                                 control,
                                 super::session_pool::AuthenticationAdmission::RecipientDelivery,
@@ -4645,6 +4661,7 @@ mod diagnostic_tests {
         let mut tasks = tokio::task::JoinSet::new();
         let mut owners = super::ControlTaskOwners::default();
         let routes = |policy_generation| super::ControlRoutes {
+            overlay: None,
             peer: crate::identity::device::DeviceIdentity::generate().public(),
             relays: Default::default(),
             endpoints: Default::default(),
@@ -7167,7 +7184,7 @@ mod bounded_sync_retry_tests {
         );
         let (outcome, followed) = node
             .transfer_delivery_destination_with_admission(
-                &record,
+                Some(&record),
                 &destination,
                 destination.event.conversation_id,
                 super::super::session_pool::AuthenticationAdmission::RecipientDelivery,

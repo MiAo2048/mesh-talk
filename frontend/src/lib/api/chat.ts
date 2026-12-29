@@ -159,7 +159,38 @@ export type ImageTextRegion = {
   bounds: [number, number, number, number];
 };
 
+export type TailscaleAction =
+  | { kind: "status" | "connect" | "login" | "disconnect" | "logout" }
+  | {
+      kind: "bind";
+      scope: string;
+      peer: string;
+      device: string;
+      fingerprint: string;
+    }
+  | { kind: "unbind"; peer: string };
+
+export interface TailscaleView {
+  account: string | null;
+  state: string;
+  scope: string;
+  enabled: boolean;
+  enrolled: boolean;
+  mismatch: boolean;
+  network: {
+    id: string;
+    name: string;
+    ips: string[];
+    truncated: boolean;
+    peers: { id: string; name: string; online: boolean }[];
+  } | null;
+  contacts: { name: string; device: string; fingerprint: string }[];
+  bindings: { peer: string; device: string; active: boolean }[];
+}
+
 export const chat = {
+  embeddedTailscale: (owner: string, action: TailscaleAction) =>
+    invoke<TailscaleView>("embedded_tailscale", { owner, action }),
   imageTextRegions: (owner: string, png: string) =>
     invoke<ImageTextRegion[]>("owner_recognize_image_text", {
       owner,
